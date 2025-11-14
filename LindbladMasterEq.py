@@ -432,7 +432,7 @@ class atomicSystem:
         o = np.sqrt(c.k * self.DoppT / self.atom.mass) * np.sqrt(2)
         return o * sp.special.erfinv(2 * p - 1)
 
-    def solve(self, beams):
+    def solve(self, beams, propagation=False):
         #######################################################################
         # Calculate Rabi Frequencies
         #######################################################################
@@ -448,22 +448,18 @@ class atomicSystem:
         identity = sparse.identity(self.total_levels, dtype=np.complex128, 
         format='coo')
         sp_L = sparse.csr_array(self.Lindblad)
-        H = self.H_base_rabi.copy() #* E_list[0][0]
+        H = self.H_base_rabi.copy()
         H_rabi = H.copy()
         H_energy = np.empty((w_ge.size, self.total_levels))
         H_energy[:, :self.n[0]] = -self.energySeparation[0]
         H_energy[:, self.n[0]:] = w_ge[:, np.newaxis] - self.energySeparation[1]
-        # H[:, *np.diag_indices(self.total_levels)] = H_energy
 
         p_rabi = sparse.kron(H_rabi.T, identity, format='csr')
         q_rabi = sparse.kron(identity, H_rabi, format='csr')
-        # print(f"L nnz: {np.nonzero(np.diagonal(q_rabi.toarray()))}")
-        kron = 1j * (p_rabi - q_rabi) #* E_list[0][0]
+        kron = 1j * (p_rabi - q_rabi)
 
         A = kron * E_list[0][0] + sp_L
         A[0] = t
-        # A.data[np.abs(A.data) < 1e-12] = 0
-        # A.eliminate_zeros()
         A_diag = A.diagonal()
 
         algorithm = 'mkl'
@@ -482,10 +478,9 @@ class atomicSystem:
             p_energy = np.tile(H_energy[0], self.total_levels)
             q_energy = np.repeat(H_energy[0], self.total_levels)
             A.setdiag(A_diag + 1j * (p_energy - q_energy))
-            A = sparse.csr_array(A)
+            # A = sparse.csr_array(A)
             b = np.ascontiguousarray(self.b.toarray(), dtype=np.complex128)
             pardiso(A, b, pt=pt, mtype=mtype, iparm=iparm, phase=11)  # analyze sparsity pattern
-
 
         # print(f'Shape w_ge: {w_ge.shape}')
         # if hasattr(self, 'binsize'):
@@ -497,25 +492,21 @@ class atomicSystem:
         # else:
         #     raise ValueError("Number of E values does not match number of freq values") 
         
-        tot_res = np.empty((w_ge.size, self.total_levels**2), dtype=np.complex128)
-        ta = datetime.now()
         A_list = []
         for E in E_list[0]:
             a = kron * E + sp_L
             a[0] = t
             A_list.append(a)
-        print(f"Creation of A_list: {datetime.now() - ta}")
 
         print("Enter loop")
         t0 = datetime.now()
-
-        iterator = itertools.product(range(E_list[0].size), range(self.binsize))
+        print(w_ge.size)
 
         global f
         def f(it):
             o, i = it
-            p_energy = np.tile(H_energy[i+ o * self.binsize], self.total_levels)
-            q_energy = np.repeat(H_energy[i+ o * self.binsize], self.total_levels)
+            p_energy = np.tile(H_energy[i + o * self.binsize], self.total_levels)
+            q_energy = np.repeat(H_energy[i + o * self.binsize], self.total_levels)
             A_list[o].setdiag(A_diag + 1j * (p_energy - q_energy))
 
             if algorithm == 'mumps':
@@ -530,33 +521,32 @@ class atomicSystem:
             # res[i] = sparse.linalg.spsolve(A, b)
             return r.squeeze()
 
+        if not propagation:
+            self.binsize = 0
+            iterator = itertools.product(range(E_list[0].size), range(w_ge.size))
+        else:
+            iterator = itertools.product(range(E_list[0].size), range(self.binsize))
         with Pool() as p:
-            # res = np.array(p.map(f, range(int(self.binsize))))
-            # res = np.array(p.map(f, range(w_ge.size)))
             res = np.array(p.map(f, iterator))
         del f
-        # tot_res[o * self.binsize:(o + 1) * self.binsize, :] = res
         
         print(f"Time spend in python loop: {datetime.now() - t0}")
-        # tot_res = tot_res.reshape(-1, self.total_levels**2, order='F')
-        res = res[:,np.newaxis] 
-        # res = res[:, np.newaxis]
         # Convert from (0,0), (0,1), (0, 2), ... 
         # to diagonal first, upper triangle second and lower triangle last
-        res = res[:,:,self.reorder_indices]
-
+        res = res[:, self.reorder_indices]
+        
         #######################################################################
         # Extract relevant information
         #######################################################################
         # Move density matrix dimension to the front
-        res = np.moveaxis(res.squeeze(), -1, 0)
+        res = np.moveaxis(res, -1, 0)
         # If we only want to calculate a single value, res[list] * k
         # would multiply wrong dimensions, e.g. (8,) * (8,1) -> (8,8)
         # So we add a dimension so that (8,1) * (8,1) -> (8,1)
-        if res.ndim == 1:
-            res = np.expand_dims(res, axis=1)
-
-        k_alt = [np.divide.outer(self.dme.ravel(), np.repeat(E_list[i], self.binsize)) / c.epsilon_0 for i in range(self.n_states-1)]
+        if not propagation:
+            k_alt = [np.divide.outer(self.dme.ravel(), E_list[i]) / c.epsilon_0 for i in range(self.n_states-1)]
+        else:
+            k_alt = [np.divide.outer(self.dme.ravel(), np.repeat(E_list[i], self.binsize)) / c.epsilon_0 for i in range(self.n_states-1)]
         # - Return sum of excited states. Indexing order is given by order
         #   of arguments of 'sy.linear_eq_to_matrix' above
         # - Population of excited states is given by diagonal entries
@@ -566,7 +556,7 @@ class atomicSystem:
         chi = np.array([self.abundance * np.sum(res[self.transition_list_u[i]] * k_alt[i], axis=0)
                       + self.abundance * np.sum(res[self.transition_list_l[i]].conj() * k_alt[i], axis=0)
             for i in range(self.n_states-1)])
-        return state_population[1].squeeze(), chi[0].squeeze()
+        return state_population[1], chi[0]
 
     def solve_w_doppler(self, beams, propagation=True):
         log.debug('enter __solve_w_doppler__')
@@ -578,41 +568,39 @@ class atomicSystem:
         P_ge = np.atleast_1d(P_ge)
         k_ge = self.f_resonance / c.c / 1e6
 
-        exci_state = np.ones((len(w_ge), len(P_ge)), dtype='float64')
+        exci_state = np.ones(len(w_ge), dtype='float64')
         chi = np.zeros_like(exci_state, dtype='complex128')
 
         resolution = 2  # MHz
         v = np.arange(w_ge.min()/k_ge - 1000, w_ge.max()/k_ge + 1000, resolution)
         v_distribution = self.v_dist(np.subtract.outer(w_ge / k_ge, v))
-        for i, P in enumerate(P_ge):
-                if not propagation:
-                    # Use symmetry of convolution to calculate population_number
-                    # once and instead calculate Maxwell Boltzmann distribution
-                    # more often (which is computationally cheaper)
-                    E, C = self.solve([beam(w=k_ge * v, P=P, D=D_ge, profile=beam_ge.profile)])
-                    exci_state[:, i] = np.sum(v_distribution * E, axis=1) * resolution
-                    chi[:, i] = np.sum(v_distribution * C, axis=1) * resolution
-                else:
-                    # Create nonequidistant velocity distribution
-                    # with equal bin probabilities. See nonequidistant_sampling.py
-                    # for more.
-                    self.binsize = 500
-                    # epsilon = 1e-3 # Important to understand, has strong influence
-                    # p_bounds = np.linspace(epsilon, 1-epsilon, self.binsize + 1)
-                    # p = (p_bounds[1:] + p_bounds[:-1]) / 2
-                    # v_bounds = self.cdfinv(p_bounds)
-                    # v = self.cdfinv(p)
-                    # dv = np.diff(v_bounds)
-                    # v_distribution = self.v_dist(v)
-                    v = np.linspace(-1000, 1000, self.binsize)
-                    dv = np.diff(v)[0]
-                    v_distribution = self.v_dist(v)
-                    w = np.add.outer(w_ge, k_ge * v)
-                    P = P * np.ones_like(w_ge) # pretend we already have P=P(w)
-                    E, C = self.solve([beam(w=w.ravel(), P=P, D=D_ge, profile=beam_ge.profile)])
-                    exci_state[:, i] = np.sum(E.reshape(-1, self.binsize) * dv * v_distribution, axis=1)
-                    chi[:, i] = np.sum(C.reshape(-1, self.binsize) * dv * v_distribution, axis=1)
-                    del self.binsize
+        if not propagation:
+            # Use symmetry of convolution to calculate population_number
+            # once and instead calculate Maxwell Boltzmann distribution
+            # more often (which is computationally cheaper)
+            E, C = self.solve([beam(w=k_ge * v, P=P_ge, D=D_ge, profile=beam_ge.profile)], propagation=propagation)
+            exci_state[:] = np.sum(v_distribution * E, axis=1) * resolution
+            chi[:] = np.sum(v_distribution * C, axis=1) * resolution
+        else:
+            if (len(P_ge) != 1) and (len(P_ge) != len(w_ge)):
+                raise ValueError("Cannot have propagation when passing multiple values for power")
+            alpha = 0.999  # covering 99.9% of probability
+            v_ext = self.cdfinv((1 + alpha) / 2)
+            v = np.arange(-v_ext, +v_ext, resolution)
+            self.binsize = v.size
+            dv = np.diff(v)[0]
+            v_distribution = self.v_dist(v)
+            w = np.add.outer(w_ge, k_ge * v)
+            if P_ge.size == 1:
+                P_ge = P_ge[0] * np.ones_like(w_ge) # pretend we already have P=P(w)
+            # if self.p_dict['propagationSlices'] == 1:
+            #     for j in range(10):
+            #         P[j * 25:] /= 3
+            E, C = self.solve([beam(w=w.ravel(), P=P_ge, D=D_ge, profile=beam_ge.profile)],
+                                propagation=propagation)
+            exci_state[:] = np.sum(E.reshape(-1, self.binsize) * dv * v_distribution, axis=1)
+            chi[:] = np.sum(C.reshape(-1, self.binsize) * dv * v_distribution, axis=1)
+            del self.binsize
         return exci_state.squeeze(), chi.squeeze()
 
     def transmission(self, beams, z=50e-3, doppler=True, transit_type='single'):
