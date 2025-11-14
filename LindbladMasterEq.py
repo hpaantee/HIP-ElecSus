@@ -497,29 +497,33 @@ class atomicSystem:
         # else:
         #     raise ValueError("Number of E values does not match number of freq values") 
         
-        # tot_res = np.empty((w_ge.size, self.total_levels**2), dtype=np.complex128)
+        tot_res = np.empty((w_ge.size, self.total_levels**2), dtype=np.complex128)
+        ta = datetime.now()
+        A_list = []
+        for E in E_list[0]:
+            a = kron * E + sp_L
+            a[0] = t
+            A_list.append(a)
+        print(f"Creation of A_list: {datetime.now() - ta}")
 
-        # for o, E in enumerate(E_list[0]):
-        #     if o%50 == 0:
-        #         print(o)
-        #     # print("Enter loop")
-        #     t0 = datetime.now()
-        #     A = kron * E + sp_L #+ sparse.diags(1j * (p_energy - q_energy))
-        #     A[0] = t
-        #     A_diag = A.diagonal()
+        print("Enter loop")
+        t0 = datetime.now()
+
+        iterator = itertools.product(range(E_list[0].size), range(self.binsize))
 
         global f
-        def f(i):
-            p_energy = np.tile(H_energy[i], self.total_levels) # + o * self.binsize
-            q_energy = np.repeat(H_energy[i], self.total_levels)
-            A.setdiag(A_diag + 1j * (p_energy - q_energy))
+        def f(it):
+            o, i = it
+            p_energy = np.tile(H_energy[i+ o * self.binsize], self.total_levels)
+            q_energy = np.repeat(H_energy[i+ o * self.binsize], self.total_levels)
+            A_list[o].setdiag(A_diag + 1j * (p_energy - q_energy))
 
             if algorithm == 'mumps':
                 solver.set_mtx(A)
                 r = solver.solve(b)
             if algorithm == 'mkl':
                 # only factorize and solve
-                r, _, _, e = pardiso(A, b, pt=pt, mtype=mtype, iparm=iparm, phase=13)
+                r, _, _, e = pardiso(A_list[o], b, pt=pt, mtype=mtype, iparm=iparm, phase=23)
             # solver._mumps_call(5)
             # return solver._data["rhs"].squeeze()
             # res [i] = sparse.linalg.spsolve(A, b, use_umfpack=True)
@@ -528,14 +532,15 @@ class atomicSystem:
 
         with Pool() as p:
             # res = np.array(p.map(f, range(int(self.binsize))))
-            res = np.array(p.map(f, range(w_ge.size)))
+            # res = np.array(p.map(f, range(w_ge.size)))
+            res = np.array(p.map(f, iterator))
         del f
-            # print(f"Time spend in python loop: {datetime.now() - t0}")
-            # tot_res[o * self.binsize:(o + 1) * self.binsize, :] = res
+        # tot_res[o * self.binsize:(o + 1) * self.binsize, :] = res
         
+        print(f"Time spend in python loop: {datetime.now() - t0}")
         # tot_res = tot_res.reshape(-1, self.total_levels**2, order='F')
-        # res = tot_res[:,np.newaxis] 
-        res = res[:, np.newaxis]
+        res = res[:,np.newaxis] 
+        # res = res[:, np.newaxis]
         # Convert from (0,0), (0,1), (0, 2), ... 
         # to diagonal first, upper triangle second and lower triangle last
         res = res[:,:,self.reorder_indices]
@@ -591,13 +596,16 @@ class atomicSystem:
                     # Create nonequidistant velocity distribution
                     # with equal bin probabilities. See nonequidistant_sampling.py
                     # for more.
-                    self.binsize = 250
-                    epsilon = 1e-3 # Important to understand, has strong influence
-                    p_bounds = np.linspace(epsilon, 1-epsilon, self.binsize + 1)
-                    p = (p_bounds[1:] + p_bounds[:-1]) / 2
-                    v_bounds = self.cdfinv(p_bounds)
-                    v = self.cdfinv(p)
-                    dv = np.diff(v_bounds)
+                    self.binsize = 500
+                    # epsilon = 1e-3 # Important to understand, has strong influence
+                    # p_bounds = np.linspace(epsilon, 1-epsilon, self.binsize + 1)
+                    # p = (p_bounds[1:] + p_bounds[:-1]) / 2
+                    # v_bounds = self.cdfinv(p_bounds)
+                    # v = self.cdfinv(p)
+                    # dv = np.diff(v_bounds)
+                    # v_distribution = self.v_dist(v)
+                    v = np.linspace(-1000, 1000, self.binsize)
+                    dv = np.diff(v)[0]
                     v_distribution = self.v_dist(v)
                     w = np.add.outer(w_ge, k_ge * v)
                     P = P * np.ones_like(w_ge) # pretend we already have P=P(w)
