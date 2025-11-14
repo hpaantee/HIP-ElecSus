@@ -1,28 +1,22 @@
 import arc
-import elecsus
-import importlib
 import itertools
 import logging
 import matplotlib.pyplot as plt
 import numpy as np
 import os
-import pkgutil
+from multiprocessing import Pool
 import scipy as sp
 from scipy import constants as c
-from scipy.linalg import eig, eigh
-from scipy.interpolate import RectBivariateSpline
-import sympy as sy
-from sympy.physics.wigner import wigner_3j, wigner_6j
-import symengine as se
+from scipy import sparse
+import sys
+from datetime import datetime
 from tqdm import tqdm
-
-
-def import_submodules(module):
-    """Import all submodules of a module, recursively."""
-    for loader, module_name, is_pkg in pkgutil.walk_packages(
-            module.__path__, module.__name__ + '.'):
-        importlib.import_module(module_name)
-import_submodules(elecsus)
+# Hack to import submodules from ElecSus
+import elecsus
+libs_path = os.path.join(os.path.dirname(elecsus.__file__), 'libs')
+sys.path.insert(0, libs_path)
+import elecsus.libs.EigenSystem
+import elecsus.libs.BasisChanger
 
 
 log = logging.getLogger('LME')
@@ -216,18 +210,9 @@ class atomicSystem:
 
         log.debug('Init system properties')
         self.initSystemProperties()
-        log.debug('Generate symbols')
-        self.generateSymbols()
-        log.debug('Genrate matrices')
+        log.debug('Generate matrices')
         self.generateMatrices()
-        # Add constrain that total population has to be 1
-        self.system_matrix = self.master_equation.as_mutable()
-        if 'symbolic_transit' in self.p_dict:
-            log.warning('USING symbolic transit time')
-            self.system_matrix = self.system_matrix.subs({'tau_t': self.transit_time})
-        self.system_matrix[0] = -1 + self.r.trace()
-        log.debug('Generate linear system')
-        self.A, self.b = self.generate_linear_system()
+        self.generate_linear_system()
 
     def update_transit(self, mean_speed):
         self.transit_time = self.getTransitTime(mean_speed) * 1e6
@@ -257,6 +242,9 @@ class atomicSystem:
         mean_path = np.pi / 4 * self.beam_diameter
         tau = mean_path / np.abs(mean_speed_2d)
         return tau
+    
+    def getSparsity(self, x):
+            return 1 - np.count_nonzero(x) / np.atleast_1d(x).shape[0]**2
 
     def initSystemProperties(self):
         self.f_resonance = self.atom.getTransitionFrequency(
@@ -299,6 +287,9 @@ class atomicSystem:
         dme_l = np.matmul(Mg, Me[DlineIndexOffset:DlineIndexOffset+self.n[1], 0*self.n[0]:1*self.n[0]].T).real
         dme_z = np.matmul(Mg, Me[DlineIndexOffset:DlineIndexOffset+self.n[1], 1*self.n[0]:2*self.n[0]].T).real
         dme_r = np.matmul(Mg, Me[DlineIndexOffset:DlineIndexOffset+self.n[1], 2*self.n[0]:3*self.n[0]].T).real
+        dme_l[dme_l**2 < 0.0005] = 0
+        dme_z[dme_z**2 < 0.0005] = 0
+        dme_r[dme_r**2 < 0.0005] = 0
         dme_squared = np.power(dme_r, 2) + np.power(dme_z, 2) + np.power(dme_l, 2)
         self.Gammas = dme_squared * self.naturalLineWidth[0]
 
@@ -314,53 +305,36 @@ class atomicSystem:
                  + np.sqrt(polarization_contributions[2]) * dme_z
         self.dme *= DME
 
-    def generateSymbols(self):
-        #######################################################################
-        # Generate symbols and variables
-        #######################################################################
-        self.wL = sy.symbols(f'w_01')
-        self.Efield = sy.symbols(f'Efield_01')
-        self.r_individual = sy.symbols(
-            f'\\rho_{{(0:{self.total_levels})/(0:{self.total_levels})}}')
-        self.r = sy.Matrix(self.total_levels,
-                           self.total_levels, self.r_individual)
-        if 'symbolic_transit' in self.p_dict:
-            self.tau_t = sy.symbols('tau_t')
-
     def generateMatrices(self):
         #######################################################################
         # Generate matrices
         #######################################################################
-        self.H_rabi = sy.zeros(self.total_levels, self.total_levels)
-        self.H_rabi[self.slices[0], self.slices[1]] = 0.5e-6 / c.h * self.dme * self.Efield
-        self.H_rabi = self.H_rabi + self.H_rabi.transpose()
-
-        detunings = np.concatenate([-self.energySeparation[0], self.wL - self.energySeparation[1]])
-        self.H_energylevels = sy.diag(*detunings)
-        self.H = self.H_rabi + self.H_energylevels
+        self.H_base_rabi = np.zeros((self.total_levels, self.total_levels), dtype=np.complex128)
+        self.H_base_rabi[self.slices[0], self.slices[1]] = 0.5e-6 / c.h * self.dme
+        self.H_base_rabi = self.H_base_rabi + self.H_base_rabi.transpose()
 
         # Make Lindblad
-        def Lindblad_decay(rates):
-            L = sy.zeros(self.total_levels, self.total_levels)
-            for i in range(self.total_levels):
-                for j in range(self.total_levels):
-                    c = sy.Matrix(np.outer(self.eigv[i], self.eigv[j]).T)
-                    # L += rates[i,j] * (c@self.r@c.T - 0.5 * (c.T@c@self.r + self.r@c.T@c))
-                    # L += (rates[j, i] * self.r[j, j] - rates[i, j] * self.r[i, i]) * sy.Matrix(np.outer(self.eigv[i], self.eigv[i]))
-                    L[i,i] += (rates[j, i] * self.r[j, j] - rates[i, j] * self.r[i, i])
-                    if (i != j):
-                        for k in range(self.total_levels):
-                            # L -= 0.5 * (rates[i, k] + rates[j, k]) * self.r[i, j] * sy.Matrix(np.outer(self.eigv[i], self.eigv[j]))
-                            L[i,j] -= 0.5 * (rates[i, k] + rates[j, k]) * self.r[i, j]
-            return L
+        # def Lindblad_decay(rates):
+        #     L = sy.zeros(self.total_levels, self.total_levels)
+        #     for i in range(self.total_levels):
+        #         for j in range(self.total_levels):
+        #             c = sy.Matrix(np.outer(self.eigv[i], self.eigv[j]).T)
+        #             # L += rates[i,j] * (c@self.r@c.T - 0.5 * (c.T@c@self.r + self.r@c.T@c))
+        #             # L += (rates[j, i] * self.r[j, j] - rates[i, j] * self.r[i, i]) * sy.Matrix(np.outer(self.eigv[i], self.eigv[i]))
+        #             L[i,i] += (rates[j, i] * self.r[j, j] - rates[i, j] * self.r[i, i])
+        #             if (i != j):
+        #                 for k in range(self.total_levels):
+        #                     # L -= 0.5 * (rates[i, k] + rates[j, k]) * self.r[i, j] * sy.Matrix(np.outer(self.eigv[i], self.eigv[j]))
+        #                     L[i,j] -= 0.5 * (rates[i, k] + rates[j, k]) * self.r[i, j]
+        #     return L
 
-        def Lindblad_dephase(rates):
-            L = sy.zeros(self.total_levels, self.total_levels)
-            for i in range(self.total_levels):
-                for j in range(self.total_levels):
-                    if (i != j):
-                        L[i, j] -= 0.5 * rates[i, j] * self.r[i, j]
-            return L
+        # def Lindblad_dephase(rates):
+        #     L = sy.zeros(self.total_levels, self.total_levels)
+        #     for i in range(self.total_levels):
+        #         for j in range(self.total_levels):
+        #             if (i != j):
+        #                 L[i, j] -= 0.5 * rates[i, j] * self.r[i, j]
+        #     return L
 
         # defining the correct Lindblad operators for transit-time and collisional broadening
         g_dec = np.zeros((self.total_levels, self.total_levels))
@@ -374,10 +348,10 @@ class atomicSystem:
         # Additional division by two, so that all coherence terms in the Lindblad have correctly 0.5 * Gamma
         g_transit[self.slices[0], self.slices[0]] = 1 / self.transit_time / self.n[0] / 2
         g_transit[self.slices[1], self.slices[0]] = 1 / self.transit_time / self.n[0] / 2
-        if 'symbolic_transit' in self.p_dict:
-            g_transit = sy.zeros(self.total_levels, self.total_levels)
-            g_transit[self.slices[0], self.slices[0]] = 1 / self.tau_t / self.n[0] / 2 * sy.ones(self.n[0], self.n[0])
-            g_transit[self.slices[1], self.slices[0]] = 1 / self.tau_t / self.n[0] / 2 * sy.ones(self.n[1], self.n[0])
+        # if 'symbolic_transit' in self.p_dict:
+        #     g_transit = sy.zeros(self.total_levels, self.total_levels)
+        #     g_transit[self.slices[0], self.slices[0]] = 1 / self.tau_t / self.n[0] / 2 * sy.ones(self.n[0], self.n[0])
+        #     g_transit[self.slices[1], self.slices[0]] = 1 / self.tau_t / self.n[0] / 2 * sy.ones(self.n[1], self.n[0])
 
 
         if 'collisions' not in self.p_dict:
@@ -388,38 +362,57 @@ class atomicSystem:
             log.info('decaying collisions!')
             # g_col[self.slices[0], self.slices[0]] = self.p_dict['GammaBuf'] / self.n[0]
             g_col[self.slices[1], self.slices[0]] = self.p_dict['GammaBuf'] / self.n[0]
-            L_dec = Lindblad_decay(g_dec + g_transit + g_col)
-            self.master_equation = -sy.I * (self.H*self.r - self.r*self.H) - L_dec
+            rates_dec = g_dec + g_transit + g_col
+            rates_deph = np.zeros_like(rates_dec)
+            # L_dec = Lindblad_decay(g_dec + g_transit + g_col)
+            # self.master_equation = -sy.I * (self.H*self.r - self.r*self.H) - L_dec
         elif self.p_dict['collisions'] == 'dephase':
             log.info('dephasing collisions!')
             # g_col[self.slices[0], self.slices[0]] = self.p_dict['GammaBuf']
             g_col[self.slices[1], self.slices[0]] = self.p_dict['GammaBuf']
             g_col[self.slices[0], self.slices[1]] = self.p_dict['GammaBuf']
-            L_dec = Lindblad_decay(g_dec + g_transit)
-            L_deph = Lindblad_dephase(g_col)
-            self.master_equation = -sy.I * (self.H*self.r - self.r*self.H) - L_dec - L_deph
+            rates_dec = g_dec + g_transit
+            rates_deph = g_col
+
+        L_dec = np.zeros((self.total_levels**2, self.total_levels**2))
+        L_deph = np.zeros((self.total_levels**2, self.total_levels**2))
+        identity = np.identity(self.total_levels)
+        n = self.total_levels
+        for i in range(self.total_levels):
+            for j in range(self.total_levels):
+                if rates_dec[i, j] > 1e-12:
+                    L_dec[j * n + j, i * n + i] += rates_dec[i, j]
+                    for k in range(n):
+                        L_dec[k*n + i, k*n + i] += -0.5 * rates_dec[i, j]
+                    L_dec[i*n:(i+1)*n, i*n:(i+1)*n] += identity * (-0.5) * rates_dec[i, j]
+                if rates_deph[i, j] > 1e-12:
+                    if i != j:
+                        L_deph[i*n + j, i*n + j] = -0.5 * rates_deph[i, j]
+        self.Lindblad = L_dec + L_deph
+        print("Finished Lindblad")
+        self.b = np.zeros((self.total_levels**2, 1))
+        self.b[0] = 1
+        self.b = sparse.coo_array(self.b)
 
     def generate_linear_system(self):
-        self.r_list = self.matrix2list(self.r)
         # Create list of off-diagonal elements relevant for i->j transition
+        self.reorder_indices = []
+        i,j = np.diag_indices(self.total_levels)
+        self.reorder_indices += (self.total_levels * i + j).tolist()
+        m,n = np.triu_indices(self.total_levels, 1)
+        self.reorder_indices += (self.total_levels * m + n).tolist()
+        self.reorder_indices += (self.total_levels * n + m).tolist()
         self.transition_list_u = []
         for i in range(self.n_states-1):
             mask = np.full((self.total_levels, self.total_levels), False)
             mask[self.slices[i], self.slices[i+1]] = True
-            self.transition_list_u.append(self.matrix2list(mask))
+            self.transition_list_u.append(mask.ravel()[self.reorder_indices])
         self.transition_list_l = []
         for i in range(self.n_states-1):
             mask = np.full((self.total_levels, self.total_levels), False)
             mask[self.slices[i+1], self.slices[i]] = True
-            self.transition_list_l.append(self.matrix2list(mask))
+            self.transition_list_l.append(mask.ravel()[self.reorder_indices])
 
-        A, b = sy.linear_eq_to_matrix(self.system_matrix, self.r_list)
-        A = se.Matrix(A)
-        A = se.Lambdify([self.wL, self.Efield], A, real=False)
-        # b is always just an vector with zeros and the first entry being one
-        b = np.zeros((self.total_levels**2, 1))
-        b[0] = 1
-        return A, b
 
     def v_dist(self, v):
         return np.sqrt(self.atom.mass / (2 * c.pi * c.k * self.DoppT)) \
@@ -438,19 +431,6 @@ class atomicSystem:
         o = np.sqrt(c.k * self.DoppT / self.atom.mass) * np.sqrt(2)
         return o * sp.special.erfinv(2 * p - 1)
 
-    def matrix2list(self, mat):
-        # Generate list containing all entries of density matrix
-        # First diagonal entries: r[0,0], r[1,1], ...
-        # Then upper half: r[0,1], r[0,2], ...
-        # Then lower half: r[1,0], r[2,0], ...
-        l1 = []
-        l2 = []
-        for i in range(mat.shape[0]):
-            for j in range(i+1, mat.shape[1]):
-                l1.append(mat[i, j])
-                l2.append(mat[j, i])
-        return list(mat.diagonal()) + l1 + l2
-
     def solve(self, beams):
         #######################################################################
         # Calculate Rabi Frequencies
@@ -458,14 +438,92 @@ class atomicSystem:
         f_list, _, _ = zip(*beams)
         E_list = [np.atleast_1d(beam.E) for beam in beams]
         w_ge = np.atleast_1d(f_list[0])
-        wavenumber_ge = self.f_resonance / c.c
 
         #######################################################################
         # Solve linear system
         #######################################################################
         log.debug('Solve linear system')
-        iterator = itertools.product(w_ge, E_list[0])
-        res = np.array([np.linalg.solve(self.A(w, E), self.b) for w, E in tqdm(iterator, total=w_ge.size*E_list[0].size)])[:,np.newaxis]
+        t = sparse.csr_array(np.eye(self.total_levels).flatten())
+        identity = sparse.identity(self.total_levels, dtype=np.complex128, 
+        format='coo')
+        sp_L = sparse.csr_array(self.Lindblad)
+        H = self.H_base_rabi.copy() * E_list[0][0]
+        H_rabi = H.copy()
+        H_energy = np.empty((w_ge.size, self.total_levels))
+        H_energy[:, :self.n[0]] = -self.energySeparation[0]
+        H_energy[:, self.n[0]:] = w_ge[:, np.newaxis] - self.energySeparation[1]
+        # H[:, *np.diag_indices(self.total_levels)] = H_energy
+        
+        p_rabi = sparse.kron(H_rabi.T, identity, format='csr')
+        q_rabi = sparse.kron(identity, H_rabi, format='csr')
+        A = 1j * (p_rabi - q_rabi) + sp_L
+        A[0] = t
+        A.data[np.abs(A.data) < 1e-12] = 0
+        A.eliminate_zeros()
+        A_diag = A.diagonal()
+
+        algorithm = 'mkl'
+        if algorithm == 'mumps':
+            import mumpspy
+            solver = mumpspy.MumpsSolver(system='complex')
+            A = sparse.coo_array(A)
+            b = self.b.toarray()
+        if algorithm == 'mkl':
+            from sparse_dot_mkl.solvers import pardiso, pardisoinit
+            from sparse_dot_mkl import mkl_set_num_threads
+            mkl_set_num_threads(1)  # we want to use threads for our pool
+            mtype = 13 # complex, non-symmetric
+            pt, iparm = pardisoinit(mtype=mtype, single_precision=False)
+            # Calculate first A        
+            p_energy = np.tile(H_energy[0], self.total_levels)
+            q_energy = np.repeat(H_energy[0], self.total_levels)
+            A.setdiag(A_diag + 1j * (p_energy - q_energy))
+            A = sparse.csr_array(A)
+            b = np.ascontiguousarray(self.b.toarray(), dtype=np.complex128)
+            pardiso(A, b, pt=pt, mtype=mtype, iparm=iparm, phase=11)  # analyze sparsity pattern
+
+
+        print("Enter loop")
+        t0 = datetime.now()
+        # res = np.empty((w_ge.size, self.total_levels**2), dtype=np.complex128)
+        # for i in range(0, w_ge.size):
+        #     if i%100 == 0:
+        #        print(f"{i/len(w_ge)*100:.2f} %")
+
+        res = []
+        global f
+        def f(i):
+
+            p_energy = np.tile(H_energy[i], self.total_levels)
+            q_energy = np.repeat(H_energy[i], self.total_levels)
+            A.setdiag(A_diag + 1j * (p_energy - q_energy))
+
+            if algorithm == 'mumps':
+                solver.set_mtx(A)
+                r = solver.solve(b)
+            if algorithm == 'mkl':
+                # only factorize and solve
+                r, _, _, e = pardiso(A, b, pt=pt, mtype=mtype, iparm=iparm, phase=23)
+            # res[i] = r.squeeze()
+            return r.squeeze()
+
+            # solver(2)
+            # solver(3)
+            # solver.factorize()   # only numeric factorization
+            # solver._mumps_call(5)
+            # return solver._data["rhs"].squeeze()
+            # res [i] = sparse.linalg.spsolve(A, b, use_umfpack=True)
+            # res[i] = sparse.linalg.spsolve(A, b)
+
+
+        with Pool() as p:
+            res = p.map(f, range(w_ge.size))
+        del f
+        print(f"Time spend in python loop: {datetime.now() - t0}")
+        res = np.array(res)[:,np.newaxis] 
+        # Convert from (0,0), (0,1), (0, 2), ... 
+        # to diagonal first, upper triangle second and lower triangle last
+        res = res[:,:,self.reorder_indices]
 
         #######################################################################
         # Extract relevant information
@@ -490,7 +548,7 @@ class atomicSystem:
             for i in range(self.n_states-1)])
         return state_population[1].squeeze(), chi[0].squeeze()
 
-    def solve_w_doppler(self, beams):
+    def solve_w_doppler(self, beams, propagation=False):
         log.debug('enter __solve_w_doppler__')
         beam_ge = beams[0]
         # chi_dopp(∆) = \int p(v,T)chi(∆-kv)dv = (p*chi)(∆)
@@ -507,12 +565,29 @@ class atomicSystem:
         v = np.arange(w_ge.min()/k_ge - 1000, w_ge.max()/k_ge + 1000, resolution)
         v_distribution = self.v_dist(np.subtract.outer(w_ge / k_ge, v))
         for i, P in enumerate(P_ge):
-                # Use symmetry of convolution to calculate population_number
-                # once and instead calculate Maxwell Boltzmann distribution
-                # more often (which is computationally cheaper)
-                E, C = self.solve([beam(w=k_ge * v, P=P, D=D_ge, profile=beam_ge.profile)])
-                exci_state[:, i] = np.sum(v_distribution * E, axis=1) * resolution
-                chi[:, i] = np.sum(v_distribution * C, axis=1) * resolution
+                if not propagation:
+                    # Use symmetry of convolution to calculate population_number
+                    # once and instead calculate Maxwell Boltzmann distribution
+                    # more often (which is computationally cheaper)
+                    E, C = self.solve([beam(w=k_ge * v, P=P, D=D_ge, profile=beam_ge.profile)])
+                    exci_state[:, i] = np.sum(v_distribution * E, axis=1) * resolution
+                    chi[:, i] = np.sum(v_distribution * C, axis=1) * resolution
+                else:
+                    # Create nonequidistant velocity distribution
+                    # with equal bin probabilities. See nonequidistant_sampling.py
+                    # for more.
+                    binsize = 250
+                    epsilon = 1e-3 # Important to understand, has strong influence
+                    p_bounds = np.linspace(epsilon, 1-epsilon, binsize + 1)
+                    p = (p_bounds[1:] + p_bounds[:-1]) / 2
+                    v_bounds = self.cdfinv(p_bounds)
+                    v = self.cdfinv(p)
+                    dv = np.diff(v_bounds)
+                    v_distribution = self.v_dist(v)
+                    w = np.add.outer(w_ge, k_ge * v)
+                    E, C = self.solve([beam(w=w.ravel(), P=P, D=D_ge, profile=beam_ge.profile)])
+                    exci_state[:, i] = np.sum(E.reshape(-1, binsize) * dv * v_distribution, axis=1)
+                    chi[:, i] = np.sum(C.reshape(-1, binsize) * dv * v_distribution, axis=1)
         return exci_state.squeeze(), chi.squeeze()
 
     def transmission(self, beams, z=50e-3, doppler=True, transit_type='single'):

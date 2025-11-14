@@ -1,19 +1,12 @@
 import matplotlib.pyplot as plt
 import numpy as np
 import os
-import scipy as sp
-from datetime import datetime
 from scipy import constants as c
 import sys
-import importlib
-import pkgutil
 import elecsus
-def import_submodules(module):
-    """Import all submodules of a module, recursively."""
-    for loader, module_name, is_pkg in pkgutil.walk_packages(
-            module.__path__, module.__name__ + '.'):
-        importlib.import_module(module_name)
-import_submodules(elecsus)
+libs_path = os.path.join(os.path.dirname(elecsus.__file__), 'libs')
+sys.path.insert(0, libs_path)
+import elecsus.elecsus_methods
 import LindbladMasterEq as LME
 
 package_name = 'hip_elecsus'
@@ -269,7 +262,7 @@ def Rb87_D1_LCP_B_0G():
 def Rb87_D1_LCP_B_100G():
 	p_dict = {'Elem':'Rb', 'Dline':'D1', 'lcell':2e-3, 'T': 20.,
 	   'Bfield': 100, 'rb85frac': 0, 'Constrain': False, 'DoppTemp': -273.14999,
-	   'laserPower': 1e-15, 'laserWaist': 5e-3}
+	   'laserPower': 1e-15, 'laserWaist': 5e-3, 'collisions': 'decay'}
 	x = np.linspace(4500, 4750, 1000)
 	[y_elecsus] = elecsus.elecsus_methods.calculate(x, E_in=E_LCP, p_dict=p_dict, outputs=['S0'])
 	y_bwf = LME.get_spectra(x, E_in=E_LCP, p_dict=p_dict)
