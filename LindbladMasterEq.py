@@ -95,6 +95,7 @@ p_dict_defaults = {	'lcell':75e-3,'Bfield':0., 'T':20.,
                     'rb85frac':72.17, 'K40frac':0.01, 'K41frac':6.73,
                     # Beyond weak fields
                     'laserPower': 1e-15, 'laserWaist': 5e-3,
+                    'propagationSlices': 1,
                     'BoltzmannFactor':True}
 
 
@@ -447,19 +448,22 @@ class atomicSystem:
         identity = sparse.identity(self.total_levels, dtype=np.complex128, 
         format='coo')
         sp_L = sparse.csr_array(self.Lindblad)
-        H = self.H_base_rabi.copy() * E_list[0][0]
+        H = self.H_base_rabi.copy() #* E_list[0][0]
         H_rabi = H.copy()
         H_energy = np.empty((w_ge.size, self.total_levels))
         H_energy[:, :self.n[0]] = -self.energySeparation[0]
         H_energy[:, self.n[0]:] = w_ge[:, np.newaxis] - self.energySeparation[1]
         # H[:, *np.diag_indices(self.total_levels)] = H_energy
-        
+
         p_rabi = sparse.kron(H_rabi.T, identity, format='csr')
         q_rabi = sparse.kron(identity, H_rabi, format='csr')
-        A = 1j * (p_rabi - q_rabi) + sp_L
+        # print(f"L nnz: {np.nonzero(np.diagonal(q_rabi.toarray()))}")
+        kron = 1j * (p_rabi - q_rabi) #* E_list[0][0]
+
+        A = kron * E_list[0][0] + sp_L
         A[0] = t
-        A.data[np.abs(A.data) < 1e-12] = 0
-        A.eliminate_zeros()
+        # A.data[np.abs(A.data) < 1e-12] = 0
+        # A.eliminate_zeros()
         A_diag = A.diagonal()
 
         algorithm = 'mkl'
@@ -483,18 +487,30 @@ class atomicSystem:
             pardiso(A, b, pt=pt, mtype=mtype, iparm=iparm, phase=11)  # analyze sparsity pattern
 
 
-        print("Enter loop")
-        t0 = datetime.now()
-        # res = np.empty((w_ge.size, self.total_levels**2), dtype=np.complex128)
-        # for i in range(0, w_ge.size):
-        #     if i%100 == 0:
-        #        print(f"{i/len(w_ge)*100:.2f} %")
+        # print(f'Shape w_ge: {w_ge.shape}')
+        # if hasattr(self, 'binsize'):
+        #     print("have binsize")
+        # else:
+        #     self.binsize = 1
+        # if (E_list[0].size * self.binsize == w_ge.size) or (E_list[0].size == 1):
+        #     pass
+        # else:
+        #     raise ValueError("Number of E values does not match number of freq values") 
+        
+        # tot_res = np.empty((w_ge.size, self.total_levels**2), dtype=np.complex128)
 
-        res = []
+        # for o, E in enumerate(E_list[0]):
+        #     if o%50 == 0:
+        #         print(o)
+        #     # print("Enter loop")
+        #     t0 = datetime.now()
+        #     A = kron * E + sp_L #+ sparse.diags(1j * (p_energy - q_energy))
+        #     A[0] = t
+        #     A_diag = A.diagonal()
+
         global f
         def f(i):
-
-            p_energy = np.tile(H_energy[i], self.total_levels)
+            p_energy = np.tile(H_energy[i], self.total_levels) # + o * self.binsize
             q_energy = np.repeat(H_energy[i], self.total_levels)
             A.setdiag(A_diag + 1j * (p_energy - q_energy))
 
@@ -503,24 +519,23 @@ class atomicSystem:
                 r = solver.solve(b)
             if algorithm == 'mkl':
                 # only factorize and solve
-                r, _, _, e = pardiso(A, b, pt=pt, mtype=mtype, iparm=iparm, phase=23)
-            # res[i] = r.squeeze()
-            return r.squeeze()
-
-            # solver(2)
-            # solver(3)
-            # solver.factorize()   # only numeric factorization
+                r, _, _, e = pardiso(A, b, pt=pt, mtype=mtype, iparm=iparm, phase=13)
             # solver._mumps_call(5)
             # return solver._data["rhs"].squeeze()
             # res [i] = sparse.linalg.spsolve(A, b, use_umfpack=True)
             # res[i] = sparse.linalg.spsolve(A, b)
-
+            return r.squeeze()
 
         with Pool() as p:
-            res = p.map(f, range(w_ge.size))
+            # res = np.array(p.map(f, range(int(self.binsize))))
+            res = np.array(p.map(f, range(w_ge.size)))
         del f
-        print(f"Time spend in python loop: {datetime.now() - t0}")
-        res = np.array(res)[:,np.newaxis] 
+            # print(f"Time spend in python loop: {datetime.now() - t0}")
+            # tot_res[o * self.binsize:(o + 1) * self.binsize, :] = res
+        
+        # tot_res = tot_res.reshape(-1, self.total_levels**2, order='F')
+        # res = tot_res[:,np.newaxis] 
+        res = res[:, np.newaxis]
         # Convert from (0,0), (0,1), (0, 2), ... 
         # to diagonal first, upper triangle second and lower triangle last
         res = res[:,:,self.reorder_indices]
@@ -536,7 +551,7 @@ class atomicSystem:
         if res.ndim == 1:
             res = np.expand_dims(res, axis=1)
 
-        k_alt = [np.divide.outer(self.dme.ravel(), E_list[i]) / c.epsilon_0 for i in range(self.n_states-1)]
+        k_alt = [np.divide.outer(self.dme.ravel(), np.repeat(E_list[i], self.binsize)) / c.epsilon_0 for i in range(self.n_states-1)]
         # - Return sum of excited states. Indexing order is given by order
         #   of arguments of 'sy.linear_eq_to_matrix' above
         # - Population of excited states is given by diagonal entries
@@ -548,7 +563,7 @@ class atomicSystem:
             for i in range(self.n_states-1)])
         return state_population[1].squeeze(), chi[0].squeeze()
 
-    def solve_w_doppler(self, beams, propagation=False):
+    def solve_w_doppler(self, beams, propagation=True):
         log.debug('enter __solve_w_doppler__')
         beam_ge = beams[0]
         # chi_dopp(∆) = \int p(v,T)chi(∆-kv)dv = (p*chi)(∆)
@@ -576,18 +591,20 @@ class atomicSystem:
                     # Create nonequidistant velocity distribution
                     # with equal bin probabilities. See nonequidistant_sampling.py
                     # for more.
-                    binsize = 250
+                    self.binsize = 250
                     epsilon = 1e-3 # Important to understand, has strong influence
-                    p_bounds = np.linspace(epsilon, 1-epsilon, binsize + 1)
+                    p_bounds = np.linspace(epsilon, 1-epsilon, self.binsize + 1)
                     p = (p_bounds[1:] + p_bounds[:-1]) / 2
                     v_bounds = self.cdfinv(p_bounds)
                     v = self.cdfinv(p)
                     dv = np.diff(v_bounds)
                     v_distribution = self.v_dist(v)
                     w = np.add.outer(w_ge, k_ge * v)
+                    P = P * np.ones_like(w_ge) # pretend we already have P=P(w)
                     E, C = self.solve([beam(w=w.ravel(), P=P, D=D_ge, profile=beam_ge.profile)])
-                    exci_state[:, i] = np.sum(E.reshape(-1, binsize) * dv * v_distribution, axis=1)
-                    chi[:, i] = np.sum(C.reshape(-1, binsize) * dv * v_distribution, axis=1)
+                    exci_state[:, i] = np.sum(E.reshape(-1, self.binsize) * dv * v_distribution, axis=1)
+                    chi[:, i] = np.sum(C.reshape(-1, self.binsize) * dv * v_distribution, axis=1)
+                    del self.binsize
         return exci_state.squeeze(), chi.squeeze()
 
     def transmission(self, beams, z=50e-3, doppler=True, transit_type='single'):
