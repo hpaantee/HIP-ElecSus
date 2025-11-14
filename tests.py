@@ -471,8 +471,8 @@ def Rb87_D2_LCP_B_6000G_high_T():
 	p_dict = {'Elem':'Rb','Dline':'D2', 'lcell':2e-3, 'T': 64., 'Bfield': 6000, 'rb85frac': 0, 'GammaBuf': 0,
 		   'laserPower': 1e-15, 'laserWaist': 2e-3, 'collisions': 'decay'}#, 'symbolic_transit': True}
 	x = np.linspace(4000, 20000, 2000)
-	[y_elecsus] = elecsus.elecsus_methods.calculate(x, E_in=E_LCP, p_dict=p_dict, outputs=['S0'])
-	y_bwf = LME.get_spectra(x, E_in=E_LCP, p_dict=p_dict)
+	[y_elecsus] = elecsus.elecsus_methods.calculate(x, E_in=E_RCP, p_dict=p_dict, outputs=['S0'])
+	y_bwf = LME.get_spectra(x, E_in=E_RCP, p_dict=p_dict)
 	fig = plt.figure(tight_layout=True)
 	plt.plot(x, y_bwf, c='C1', label=package_name)
 	plt.plot(x, y_elecsus, '--', c='C4', label='ElecSus')
@@ -685,11 +685,15 @@ def Rb87_D2_RCP_B_6000G_high_T_custom_transit_check_velocity_classes():
 
 if __name__ == '__main__':
 	np.set_printoptions(linewidth=300)
+	# print("sodium")
 	# sodium_default()
+	# print("potassiun")
 	# potassium_default()
+	# print("rubidium")
 	# rubidium_default()
+	# print("caesium")
 	# caesium_default()
-
+	
 	# Rb85_D1_LCP_B_0G()
 	# Rb85_D1_LCP_B_100G()
 	# Rb85_D1_LCP_B_1000G()
