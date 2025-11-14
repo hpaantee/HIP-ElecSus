@@ -473,7 +473,23 @@ def Rb87_D2_LCP_B_6000G_high_T():
 	plt.ylabel('Transmission')
 	plt.legend(frameon=False)
 	plt.savefig(f'{results_folder}/Rb87_D2_LCP_B_6000G_high_T.png', dpi=200)
-
+	
+def Rb87_D2_LCP_B_6000G_high_T_propagated():
+	from datetime import datetime
+	p_dict = {'Elem':'Rb','Dline':'D2', 'lcell':2e-3, 'T': 64., 'Bfield': 6000, 'rb85frac': 0, 'GammaBuf': 0,
+		   'laserPower': 1e-3, 'laserWaist': 2e-3, 'collisions': 'decay'}
+	x = np.linspace(4000, 20000, 2000)
+	reference = LME.get_spectra(x, E_in=E_RCP, p_dict=p_dict)
+	p_dict['propagationSlices'] = 10
+	w_slices = LME.get_spectra(x, E_in=E_RCP, p_dict=p_dict)
+	fig = plt.figure(tight_layout=True)
+	plt.plot(x, reference, c='C1', label="Reference")
+	plt.plot(x, w_slices, '--', c='C4', label="\w slices")
+	plt.xlabel('Detuning [MHz]')
+	plt.ylabel('Transmission')
+	plt.legend(frameon=False)
+	plt.savefig(f'{results_folder}/Rb87_D2_LCP_B_6000G_high_T_propagated.png', dpi=200)
+	
 ###############################################################################
 # Collection of other tests
 ###############################################################################
@@ -712,7 +728,8 @@ if __name__ == '__main__':
 
 	# Rb87_D1_LCP_B_100G_power_scan()
 	# Rb87_D1_LCP_B_100G_high_T()
-	Rb87_D2_LCP_B_6000G_high_T()
+	# Rb87_D2_LCP_B_6000G_high_T()
+	Rb87_D2_LCP_B_6000G_high_T_propagated()
 
 	# Rb87_D2_RCP_B_6000G_high_T_custom_transit()
 	# Rb87_D2_RCP_B_6000G_high_T_custom_beam_shape()
