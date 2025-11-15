@@ -95,7 +95,7 @@ p_dict_defaults = {	'lcell':75e-3,'Bfield':0., 'T':20.,
                     'rb85frac':72.17, 'K40frac':0.01, 'K41frac':6.73,
                     # Beyond weak fields
                     'laserPower': 1e-15, 'laserWaist': 5e-3,
-                    'propagationSlices': 1,
+                    'propagationSteps': 1,
                     'BoltzmannFactor':True}
 
 
@@ -478,20 +478,9 @@ class atomicSystem:
             p_energy = np.tile(H_energy[0], self.total_levels)
             q_energy = np.repeat(H_energy[0], self.total_levels)
             A.setdiag(A_diag + 1j * (p_energy - q_energy))
-            # A = sparse.csr_array(A)
             b = np.ascontiguousarray(self.b.toarray(), dtype=np.complex128)
             pardiso(A, b, pt=pt, mtype=mtype, iparm=iparm, phase=11)  # analyze sparsity pattern
 
-        # print(f'Shape w_ge: {w_ge.shape}')
-        # if hasattr(self, 'binsize'):
-        #     print("have binsize")
-        # else:
-        #     self.binsize = 1
-        # if (E_list[0].size * self.binsize == w_ge.size) or (E_list[0].size == 1):
-        #     pass
-        # else:
-        #     raise ValueError("Number of E values does not match number of freq values") 
-        
         A_list = []
         for E in E_list[0]:
             a = kron * E + sp_L
@@ -500,7 +489,6 @@ class atomicSystem:
 
         print("Enter loop")
         t0 = datetime.now()
-        print(w_ge.size)
 
         global f
         def f(it):
@@ -546,7 +534,7 @@ class atomicSystem:
         if not propagation:
             k_alt = [np.divide.outer(self.dme.ravel(), E_list[i]) / c.epsilon_0 for i in range(self.n_states-1)]
         else:
-            k_alt = [np.divide.outer(self.dme.ravel(), np.repeat(E_list[i], self.binsize)) / c.epsilon_0 for i in range(self.n_states-1)]
+            k_alt = [np.divide.outer(self.dme.ravel(), np.repeat(E_list[i], self.binsize), dtype=np.complex64) / np.float32(c.epsilon_0) for i in range(self.n_states-1)]
         # - Return sum of excited states. Indexing order is given by order
         #   of arguments of 'sy.linear_eq_to_matrix' above
         # - Population of excited states is given by diagonal entries
@@ -558,7 +546,7 @@ class atomicSystem:
             for i in range(self.n_states-1)])
         return state_population[1], chi[0]
 
-    def solve_w_doppler(self, beams, propagation=True):
+    def solve_w_doppler(self, beams, propagation=False):
         log.debug('enter __solve_w_doppler__')
         beam_ge = beams[0]
         # chi_dopp(∆) = \int p(v,T)chi(∆-kv)dv = (p*chi)(∆)
@@ -600,18 +588,36 @@ class atomicSystem:
                                 propagation=propagation)
             exci_state[:] = np.sum(E.reshape(-1, self.binsize) * dv * v_distribution, axis=1)
             chi[:] = np.sum(C.reshape(-1, self.binsize) * dv * v_distribution, axis=1)
-            del self.binsize
         return exci_state.squeeze(), chi.squeeze()
 
     def transmission(self, beams, z=50e-3, doppler=True, transit_type='single'):
         log.debug('__enter transmission__')
-        alpha = self.optical_depth(beams, doppler, transit_type=transit_type)
-        return np.exp(alpha * z)
+        steps = self.p_dict['propagationSteps']
+        if steps == 1:
+            alpha = self.optical_depth(beams, doppler, transit_type=transit_type, propagation=False)
+            return np.exp(alpha * z)
+        else:
+            t_tot = datetime.now()
+            w, P0, D = beams[0]
+            dz = z / steps
+            P = np.zeros((steps+1, len(w)))
+            T = np.ones((steps+1, len(w)))
+            P[0] = P0
+
+            for i in range(1, steps+1):
+                alpha = self.optical_depth(
+                    [beam(w=w, P=P[i-1], D=D, profile=beams[0].profile)],
+                    doppler, propagation=True, transit_type=transit_type)
+                T[i] = np.exp(alpha * dz)
+                P[i] = T[i] * P[i-1]
+            T = np.product(T, axis=0)
+            print(f"total tiime for 25 steps: {datetime.now() - t_tot}")
+            return T
 
     def absorption(self, beams, z=50e-3, doppler=True, transit_type='single'):
         return 1 - self.transmission(beams, z, doppler, transit_type=transit_type)
 
-    def optical_depth(self, beams, doppler=True, transit_type='single'):
+    def optical_depth(self, beams, doppler=True, propagation=False, transit_type='single'):
         log.debug('__enter optical_depth__')
         n = self.atom.getNumberDensity(self.T)
 
@@ -623,9 +629,9 @@ class atomicSystem:
 
         if transit_type == 'single':
             if doppler:
-                _, chi = self.solve_w_doppler(beams)
+                _, chi = self.solve_w_doppler(beams, propagation=propagation)
             else:
-                _, chi = self.solve(beams)
+                _, chi = self.solve(beams, propagation=propagation)
         elif transit_type == 'integral':
             v = np.linspace(0, 900, 25)
             dv = v[1] - v[0]
@@ -634,27 +640,13 @@ class atomicSystem:
             for i, vi in enumerate(v):
                 self.update_transit(vi)
                 if doppler:
-                    _, tmp_chi = self.solve_w_doppler(beams)
+                    _, tmp_chi = self.solve_w_doppler(beams, propagation=propagation)
                 else:
                     _, tmp_chi = self.solve(beams)
                 chi += tmp_chi * self.rayleigh(vi) * dv
 
         n_imag = np.sqrt(1.0 + chi * n).imag
         return 4 * c.pi * self.f_resonance / c.c * n_imag
-
-    def propagated_transmission(self, beams, z=50e-3, doppler=True, steps=50, transit_type='single'):
-        # This function so far only calculates the transmission values for the peak absorption of the selected detuning range
-        w, P0, D, _ = beams[0]
-        dz = z / steps
-        P = np.zeros((steps+1, len(w)))
-        T = np.ones((steps+1, len(w)))
-        P[0] = P0
-
-        for i in range(1, steps+1):
-            T[i] = self.transmission([beam(w=w, P=P[i-1].min(), D=D, profile=beams[0].profile)], z=dz, doppler=doppler, transit_type=transit_type)
-            P[i] = T[i] * P[i-1]
-        T = np.product(T, axis=0)
-        return T
 
 
 if __name__ == '__main__':

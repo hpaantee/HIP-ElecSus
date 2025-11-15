@@ -462,8 +462,8 @@ def Rb87_D1_LCP_B_100G_high_T():
 def Rb87_D2_LCP_B_6000G_high_T():
 	from datetime import datetime
 	p_dict = {'Elem':'Rb','Dline':'D2', 'lcell':2e-3, 'T': 64., 'Bfield': 6000, 'rb85frac': 0, 'GammaBuf': 0,
-		   'laserPower': 1e-15, 'laserWaist': 2e-3, 'collisions': 'decay'}#, 'symbolic_transit': True}
-	x = np.linspace(4000, 20000, 2000)
+		   'laserPower': 1e-15, 'laserWaist': 2e-3, 'collisions': 'decay'}
+	x = np.linspace(4000, 20000, 250)
 	[y_elecsus] = elecsus.elecsus_methods.calculate(x, E_in=E_RCP, p_dict=p_dict, outputs=['S0'])
 	y_bwf = LME.get_spectra(x, E_in=E_RCP, p_dict=p_dict)
 	fig = plt.figure(tight_layout=True)
@@ -476,15 +476,21 @@ def Rb87_D2_LCP_B_6000G_high_T():
 	
 def Rb87_D2_LCP_B_6000G_high_T_propagated():
 	from datetime import datetime
-	p_dict = {'Elem':'Rb','Dline':'D2', 'lcell':2e-3, 'T': 64., 'Bfield': 6000, 'rb85frac': 0, 'GammaBuf': 0,
+	p_dict = {'Elem':'Rb','Dline':'D2', 'lcell':2e-3, 'T': 140., 'Bfield': 6000, 'rb85frac': 0, 'GammaBuf': 0,
 		   'laserPower': 1e-3, 'laserWaist': 2e-3, 'collisions': 'decay'}
-	x = np.linspace(4000, 20000, 2000)
+	x = np.linspace(4000, 20000, 300)
 	reference = LME.get_spectra(x, E_in=E_RCP, p_dict=p_dict)
-	p_dict['propagationSlices'] = 10
-	w_slices = LME.get_spectra(x, E_in=E_RCP, p_dict=p_dict)
+	p_dict['propagationSteps'] = 25
+	propagated = LME.get_spectra(x, E_in=E_RCP, p_dict=p_dict)
+	# spec = []
+	# for i in range(10):
+	# 	spec.append(LME.get_spectra(x, E_in=E_RCP, p_dict=p_dict))
+	# 	P /= 3
+	# 	p_dict["laserPower"] = P
+	# w_slices = LME.get_spectra(x, E_in=E_RCP, p_dict=p_dict)
 	fig = plt.figure(tight_layout=True)
 	plt.plot(x, reference, c='C1', label="Reference")
-	plt.plot(x, w_slices, '--', c='C4', label="\w slices")
+	plt.plot(x, propagated, '--', c='C4', label="\w slices")
 	plt.xlabel('Detuning [MHz]')
 	plt.ylabel('Transmission')
 	plt.legend(frameon=False)
