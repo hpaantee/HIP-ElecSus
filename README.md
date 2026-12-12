@@ -48,10 +48,11 @@ Note that when directly accessing the `atomicSystem` class, certain dictionary v
 
 ## Backend
 Since version 1.1 solving the linear equation system is done via sparse matrices, compared to dense matrices derived from a symbolic algebra system. 
-The Code supports multiple backends
+The code supports multiple backends
 - Intel MKL
 - MUMPS
 - Scipy
+
 By default `scipy` is used, but installing another backend might yield a higher performance.
 
 ## Performance
