@@ -3,6 +3,7 @@ import itertools
 import logging
 import matplotlib.pyplot as plt
 import numpy as np
+import glob
 import os
 from multiprocessing import Pool
 import scipy as sp
@@ -469,6 +470,10 @@ class atomicSystem:
             A = sparse.coo_array(A)
             b = self.b.toarray()
         if algorithm == 'mkl':
+            if "MKL_RT" not in os.environ:
+                candidates = glob.glob(os.path.join(sys.prefix, "lib", "libmkl_rt.so*"))
+                if candidates:
+                    os.environ["MKL_RT"] = sorted(candidates)[-1]
             from sparse_dot_mkl.solvers import pardiso, pardisoinit
             from sparse_dot_mkl import mkl_set_num_threads
             mkl_set_num_threads(1)  # we want to use threads for our pool
