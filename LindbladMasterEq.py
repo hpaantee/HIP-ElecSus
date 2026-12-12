@@ -199,6 +199,7 @@ class atomicSystem:
 
         self.n_states = len(self.states)
 
+        p_dict = {**p_dict_defaults, **p_dict}
         self.T = p_dict['T'] + 273.15
         if p_dict['Constrain'] == True:
             self.DoppT = self.T
@@ -206,7 +207,6 @@ class atomicSystem:
             self.DoppT = p_dict['DoppTemp'] + 273.15
         self.beam_diameter = p_dict['laserWaist']
         self.E_in = E_in
-        p_dict = {**p_dict_defaults, **p_dict}
         self.p_dict = p_dict
 
         log.debug('Init system properties')
