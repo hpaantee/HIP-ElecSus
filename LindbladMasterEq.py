@@ -97,7 +97,8 @@ p_dict_defaults = {	'lcell':75e-3,'Bfield':0., 'T':20.,
                     # Beyond weak fields
                     'laserPower': 1e-15, 'laserWaist': 5e-3,
                     'propagationSteps': 1,
-                    'BoltzmannFactor':True}
+                    'BoltzmannFactor':True,
+                    'algorithm': 'scipy'}
 
 
 def get_spectra(X, E_in, p_dict, outputs=None):
@@ -463,13 +464,12 @@ class atomicSystem:
         A[0] = t
         A_diag = A.diagonal()
 
-        algorithm = 'mkl'
-        if algorithm == 'mumps':
+        if self.p_dict['algorithm'] == 'mumps':
             import mumpspy
             solver = mumpspy.MumpsSolver(system='complex')
             A = sparse.coo_array(A)
             b = self.b.toarray()
-        if algorithm == 'mkl':
+        if self.p_dict['algorithm'] == 'mkl':
             if "MKL_RT" not in os.environ:
                 candidates = glob.glob(os.path.join(sys.prefix, "lib", "libmkl_rt.so*"))
                 if candidates:
@@ -485,6 +485,10 @@ class atomicSystem:
             A.setdiag(A_diag + 1j * (p_energy - q_energy))
             b = np.ascontiguousarray(self.b.toarray(), dtype=np.complex128)
             pardiso(A, b, pt=pt, mtype=mtype, iparm=iparm, phase=11)  # analyze sparsity pattern
+        if self.p_dict['algorithm'] == 'scipy':
+            from scipy.sparse.linalg import splu
+            b = np.ascontiguousarray(self.b.toarray(), dtype=np.complex128)
+            # nothing to pre-analyze: splu does ordering + factorization in one go
 
         A_list = []
         for E in E_list[0]:
@@ -502,12 +506,15 @@ class atomicSystem:
             q_energy = np.repeat(H_energy[i + o * self.binsize], self.total_levels)
             A_list[o].setdiag(A_diag + 1j * (p_energy - q_energy))
 
-            if algorithm == 'mumps':
+            if self.p_dict['algorithm'] == 'mumps':
                 solver.set_mtx(A)
                 r = solver.solve(b)
-            if algorithm == 'mkl':
+            if self.p_dict['algorithm'] == 'mkl':
                 # only factorize and solve
                 r, _, _, e = pardiso(A_list[o], b, pt=pt, mtype=mtype, iparm=iparm, phase=23)
+            if self.p_dict['algorithm'] == 'scipy':
+                lu = splu(A_list[o].tocsc(), permc_spec='COLAMD')
+                r = lu.solve(b)
             # solver._mumps_call(5)
             # return solver._data["rhs"].squeeze()
             # res [i] = sparse.linalg.spsolve(A, b, use_umfpack=True)
