@@ -702,7 +702,7 @@ if __name__ == '__main__':
 	np.set_printoptions(linewidth=300)
 	# print("sodium")
 	# sodium_default()
-	# print("potassiun")
+	# print("potassium")
 	# potassium_default()
 	# print("rubidium")
 	# rubidium_default()
